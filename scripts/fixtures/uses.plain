@@ -1,0 +1,21 @@
+---
+description: Demo usage file that references concepts from defs.plain
+required_concepts:
+  - user_profile
+  - dashboard
+---
+
+***implementation reqs***
+
+When the page loads, the :user_profile: must be hydrated before the
+:dashboard: is rendered. The :account: entity is read-only here.
+
+***test reqs***
+
+- Verify that :user_profile: is loaded exactly once.
+- Verify that :dashboard: receives the resolved :user_profile:.
+
+***acceptance tests***
+
+Given a signed-in :account:, when the user opens the page, then the
+:dashboard: shows their :user_profile: details.

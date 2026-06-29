@@ -1,0 +1,32 @@
+{
+  "name": "plain-language-server",
+  "version": "0.0.1",
+  "description": "Language Server Protocol implementation for the ***plain spec-driven language",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/plainlang/plain-language-server.git"
+  },
+  "bin": {
+    "plain-language-server": "out/cli.js"
+  },
+  "main": "out/server.js",
+  "files": [
+    "out/**/*.js",
+    "out/**/*.d.ts"
+  ],
+  "scripts": {
+    "build": "tsc -p .",
+    "watch": "tsc -p . --watch",
+    "prepare": "npm run build"
+  },
+  "dependencies": {
+    "vscode-languageserver": "^9.0.1",
+    "vscode-languageserver-textdocument": "^1.0.12",
+    "vscode-uri": "^3.0.8"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "typescript": "^5.4.0"
+  }
+}

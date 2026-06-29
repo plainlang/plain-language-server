@@ -1,0 +1,16 @@
+---
+description: Demo definitions file
+required_concepts:
+  - user_profile
+exported_concepts:
+  - user_profile
+---
+
+***definitions***
+
+- :user_profile:, :account:
+- :dashboard:
+
+***implementation reqs***
+
+A :user_profile: is rendered on the :dashboard:.
