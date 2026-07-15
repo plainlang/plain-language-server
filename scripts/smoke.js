@@ -36,7 +36,8 @@ server.stdout.on('data', (chunk) => {
         caps.definitionProvider === true &&
         caps.hoverProvider === true &&
         caps.renameProvider &&
-        caps.renameProvider.prepareProvider === true;
+        caps.renameProvider.prepareProvider === true &&
+        caps.foldingRangeProvider === true;
       console.log(JSON.stringify(caps, null, 2));
       server.kill();
       process.exit(ok ? 0 : 1);

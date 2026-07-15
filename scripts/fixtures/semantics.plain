@@ -1,0 +1,10 @@
+***definitions***
+
+- :sem_used: is referenced by the spec below.
+- :sem_unused: is never referenced anywhere.
+- :sem_cycle_a: relates to :sem_cycle_b:.
+- :sem_cycle_b: relates to :sem_cycle_a:.
+
+***functional specs***
+
+- Do something with :sem_used: and also :sem_missing:.

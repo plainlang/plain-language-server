@@ -50,7 +50,7 @@ export function provideDefinition(
     word,
   );
   const matches = isDefinitionSite
-    ? indexer.findConceptUsage(word)
+    ? indexer.findConceptUsageExcludingDefinition(word)
     : indexer.findConceptDefinition(word);
 
   if (matches.length > 0) {

@@ -1,0 +1,7 @@
+***definitions***
+
+- :implementation: is a lowercase mistake.
+
+***functional specs***
+
+- The :Implementation: builds the thing, checked by :UnitTests: and :conformancetests:.

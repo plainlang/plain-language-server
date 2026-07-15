@@ -1,0 +1,8 @@
+***definitions***
+
+- :folded_concept: is a thing worth navigating to.
+
+***functional specs***
+
+- Implement the top-level entry point.
+  - Then use :folded_concept: on an indented sub-line, folded into this spec.

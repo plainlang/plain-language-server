@@ -1,0 +1,18 @@
+***functional specs***
+
+- Do the first thing.
+  - a detail
+
+  ***acceptance tests***
+  - Given setup, then result.
+
+- Do the second thing.
+
+***test reqs***
+
+  ***acceptance tests***
+  - Under test reqs, invalid.
+
+***acceptance tests***
+
+- Standalone, invalid.

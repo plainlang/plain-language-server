@@ -12,6 +12,7 @@ import * as path from 'path';
 import { Hover, MarkupKind, Position } from 'vscode-languageserver';
 import { ConceptDefinition, PreprocessingService } from './indexer';
 import { getWordAtPosition, isConceptDefinitionPosition } from './util';
+import { BUILTIN_CONCEPTS } from './builtins';
 
 export interface HoverContext {
   uri: string;
@@ -27,13 +28,25 @@ export function provideHover(
   if (!wordInfo) return undefined;
   const { word, range } = wordInfo;
 
+  // Built-in language concepts get a fixed description box.
+  const builtinDescription = BUILTIN_CONCEPTS.get(word);
+  if (builtinDescription) {
+    return {
+      contents: {
+        kind: MarkupKind.Markdown,
+        value: `**\`:${word}:\`** — built-in concept\n\n${builtinDescription}`,
+      },
+      range,
+    };
+  }
+
   const onDefinition = isConceptDefinitionPosition(
     ctx.text,
     ctx.position,
     word,
   );
   const concepts = onDefinition
-    ? indexer.findConceptUsage(word)
+    ? indexer.findConceptUsageExcludingDefinition(word)
     : indexer.findConceptDefinition(word);
 
   if (concepts.length === 0) return undefined;

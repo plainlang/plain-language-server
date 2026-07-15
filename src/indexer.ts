@@ -41,7 +41,48 @@ interface FileProcessingResult {
   filePath: string;
   definedConcepts: ConceptDefinition[];
   usedConcepts: ConceptDefinition[];
+  semantics: FileSemantics;
   error?: string;
+}
+
+/**
+ * Per-file semantic facts used for cross-file diagnostics (unused / undefined /
+ * cyclic concepts). Kept separate from the occurrence indexes because they
+ * describe relationships rather than locations.
+ */
+export interface FileSemantics {
+  /** Edges `[a, b]`: concept `a`'s definition references concept `b`. */
+  edges: Array<[string, string]>;
+  /** Concepts actually *used* (referenced outside their own definition). */
+  used: string[];
+  /** Concept names listed in the `exported_concepts:` frontmatter key. */
+  exported: string[];
+  /** Concept names listed in the `required_concepts:` frontmatter key. */
+  required: string[];
+  /** File identifiers listed in the `import:` frontmatter key. */
+  imports: string[];
+}
+
+const EMPTY_SEMANTICS: FileSemantics = {
+  edges: [],
+  used: [],
+  exported: [],
+  required: [],
+  imports: [],
+};
+
+/** Aggregated, workspace-wide semantic model derived from every file. */
+export interface SemanticAggregate {
+  /** Every concept declared in a definitions section, anywhere. */
+  definedNames: Set<string>;
+  /** Every concept referenced outside its own definition, anywhere. */
+  usedNames: Set<string>;
+  /** Union of all `exported_concepts:`. */
+  exportedNames: Set<string>;
+  /** Union of all `required_concepts:`. */
+  requiredNames: Set<string>;
+  /** Reference graph: concept -> concepts its definition references. */
+  graph: Map<string, Set<string>>;
 }
 
 export type Logger = (message: string) => void;
@@ -108,11 +149,13 @@ function scanDirectory(dirPath: string): string[] {
 }
 
 /**
- * Walk a file's contents and pull out every concept occurrence that appears
- * in prose (i.e. NOT in a `***definitions***` list). Adjacent indented lines
- * are merged with their preceding non-indented line so multi-line spec
- * paragraphs are attributed to their starting line, matching the original
- * preprocessor exactly.
+ * Walk a file's contents and pull out every concept occurrence used in spec
+ * text. A "logical statement" is a non-indented line together with all the
+ * indented continuation lines beneath it (an indented block is part of its
+ * parent list item). Concepts are collected per statement and reported once
+ * each — so a concept mentioned several times within the same statement yields
+ * a single usage — but each is attributed to the actual line and column where
+ * it first appears, so navigation lands on the concept itself.
  */
 function extractUsedConcepts(
   filePath: string,
@@ -121,48 +164,62 @@ function extractUsedConcepts(
   const concepts: ConceptDefinition[] = [];
   const lines = content.split('\n');
   let currentSection = '';
-  let prevSpecText = '';
-  let currentLineIndex = 0;
+
+  // The lines making up the current logical statement, plus the section it
+  // belongs to. Flushed when a new statement starts, a section changes, or the
+  // file ends.
+  let block: { lineIndex: number; text: string }[] = [];
+  let blockSection = '';
+
+  const flushBlock = (): void => {
+    if (block.length === 0) return;
+    const blockText = block.map((entry) => entry.text).join('\n');
+    const seen = new Set<string>();
+    for (const { lineIndex, text } of block) {
+      CONCEPT_TOKEN_RE.lastIndex = 0;
+      let match: RegExpExecArray | null;
+      while ((match = CONCEPT_TOKEN_RE.exec(text)) !== null) {
+        const conceptName = match[0].slice(1, -1);
+        if (seen.has(conceptName)) continue;
+        seen.add(conceptName);
+        concepts.push({
+          concept: conceptName,
+          filePath,
+          line: lineIndex,
+          character: match.index,
+          content: blockText,
+          section: blockSection,
+        });
+      }
+    }
+    block = [];
+  };
 
   for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
     const line = lines[lineIndex];
     const trimmedLine = line.trim();
 
     if (SECTION_HEADER_RE.test(trimmedLine)) {
+      flushBlock();
       currentSection = trimmedLine.replace(/\*/g, '').toLowerCase().trim();
       continue;
     }
 
     const hasIndentation = /^\s+/.test(line);
     if (hasIndentation) {
-      prevSpecText += line + '\n';
+      // Continuation of the current statement. If there is no parent line
+      // (an indented line opens the block), it still forms its own statement.
+      if (block.length === 0) blockSection = currentSection;
+      block.push({ lineIndex, text: line });
       continue;
-    } else {
-      prevSpecText = line;
-      currentLineIndex = lineIndex;
     }
 
-    const seen = new Set<string>();
-    let match: RegExpExecArray | null;
-    CONCEPT_TOKEN_RE.lastIndex = 0;
-    while ((match = CONCEPT_TOKEN_RE.exec(prevSpecText)) !== null) {
-      const conceptName = match[0].slice(1, -1);
-      if (seen.has(conceptName)) {
-        continue;
-      }
-      seen.add(conceptName);
-      concepts.push({
-        concept: conceptName,
-        filePath,
-        line: currentLineIndex,
-        character: match.index,
-        content: prevSpecText,
-        section: currentSection,
-      });
-    }
-
-    prevSpecText = '';
+    // A non-indented line ends the previous statement and starts a new one.
+    flushBlock();
+    blockSection = currentSection;
+    block.push({ lineIndex, text: line });
   }
+  flushBlock();
 
   return concepts;
 }
@@ -223,6 +280,165 @@ function extractDefinedConcepts(
   return concepts;
 }
 
+/** Strip quotes, brackets and surrounding colons from a frontmatter list item. */
+function cleanConceptName(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^\[|\]$/g, '')
+    .replace(/^["']|["']$/g, '')
+    .replace(/^:+|:+$/g, '')
+    .trim();
+}
+
+/**
+ * Reads a list-valued frontmatter key (`exported_concepts:` /
+ * `required_concepts:`) and returns the concept names it lists. Handles both
+ * the block form (`key:` then `- name` / `- :name:` lines) and the inline form
+ * (`key: [":App:", other]`).
+ */
+function parseFrontmatterList(lines: string[], key: string): string[] {
+  if (!lines[0] || lines[0].trim() !== '---') return [];
+  let end = -1;
+  for (let i = 1; i < lines.length; i++) {
+    if (lines[i].trim() === '---') {
+      end = i;
+      break;
+    }
+  }
+  if (end === -1) return [];
+
+  const names: string[] = [];
+  const keyRe = new RegExp(`^${key}\\s*:(.*)$`);
+  for (let i = 1; i < end; i++) {
+    const match = lines[i].match(keyRe);
+    if (!match) continue;
+    const rest = match[1].trim();
+    if (rest) {
+      // Inline list: `[":App:", other]` or a bare single value.
+      for (const part of rest.replace(/^\[|\]$/g, '').split(',')) {
+        const name = cleanConceptName(part);
+        if (name) names.push(name);
+      }
+    } else {
+      // Block list: subsequent indented `- item` lines until the next key.
+      for (let j = i + 1; j < end; j++) {
+        if (/^\s*-\s+/.test(lines[j])) {
+          const name = cleanConceptName(lines[j].replace(/^\s*-\s+/, ''));
+          if (name) names.push(name);
+        } else if (/^\S/.test(lines[j])) {
+          break;
+        }
+      }
+    }
+  }
+  return names;
+}
+
+/**
+ * Extracts the semantic relationships from a file: which concept each
+ * definition references (for cycle detection and "used" tracking), which
+ * concepts are actually used, and the exported/required frontmatter lists.
+ * Uses the same statement-folding rule as {@link extractUsedConcepts}.
+ */
+function extractSemantics(filePath: string, content: string): FileSemantics {
+  const lines = content.split('\n');
+  const edges: Array<[string, string]> = [];
+  const used = new Set<string>();
+
+  // Skip the frontmatter block so keys like `import:` and even a
+  // `exported_concepts: [":App:"]` token are not mistaken for spec usage.
+  let fmEnd = -1;
+  if (lines[0] && lines[0].trim() === '---') {
+    for (let i = 1; i < lines.length; i++) {
+      if (lines[i].trim() === '---') {
+        fmEnd = i;
+        break;
+      }
+    }
+  }
+
+  let currentSection = '';
+  let block: { lineIndex: number; text: string }[] = [];
+  let blockSection = '';
+
+  const flush = (): void => {
+    if (block.length === 0) return;
+    const declared: string[] = [];
+    if (blockSection === 'definitions') {
+      const declMatch = block[0].text.trim().match(DEFINITION_LINE_RE);
+      if (declMatch) {
+        for (const candidate of declMatch[0].match(/:([^:]+):/g) ?? []) {
+          if (VALID_CONCEPT_RE.test(candidate)) {
+            declared.push(candidate.slice(1, -1));
+          }
+        }
+      }
+    }
+    const all = new Set<string>();
+    for (const { text } of block) {
+      CONCEPT_TOKEN_RE.lastIndex = 0;
+      let match: RegExpExecArray | null;
+      while ((match = CONCEPT_TOKEN_RE.exec(text)) !== null) {
+        all.add(match[0].slice(1, -1));
+      }
+    }
+    if (blockSection === 'definitions') {
+      // Concepts referenced by (but not co-declared in) this definition.
+      const refs = [...all].filter((name) => !declared.includes(name));
+      for (const from of declared) {
+        for (const to of refs) edges.push([from, to]);
+      }
+      for (const to of refs) used.add(to);
+    } else {
+      for (const name of all) used.add(name);
+    }
+    block = [];
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    if (i <= fmEnd) continue;
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (SECTION_HEADER_RE.test(trimmed)) {
+      flush();
+      currentSection = trimmed.replace(/\*/g, '').toLowerCase().trim();
+      continue;
+    }
+    if (/^\s+/.test(line)) {
+      if (block.length === 0) blockSection = currentSection;
+      block.push({ lineIndex: i, text: line });
+      continue;
+    }
+    flush();
+    blockSection = currentSection;
+    block.push({ lineIndex: i, text: line });
+  }
+  flush();
+
+  return {
+    edges,
+    used: [...used],
+    exported: parseFrontmatterList(lines, 'exported_concepts'),
+    required: parseFrontmatterList(lines, 'required_concepts'),
+    imports: parseFrontmatterList(lines, 'import'),
+  };
+}
+
+/** Concept names a file declares (in definitions) or exports. */
+function definedAndExportedNames(content: string): string[] {
+  const names = new Set<string>();
+  for (const concept of extractDefinedConcepts('', content)) {
+    names.add(concept.concept);
+  }
+  for (const name of parseFrontmatterList(content.split('\n'), 'exported_concepts')) {
+    names.add(name);
+  }
+  return [...names];
+}
+
+/** Folders (relative to a file) searched when resolving an `import:` entry. */
+const IMPORT_SEARCH_FOLDERS = ['', 'template', 'templates', 'imports'];
+
 function processFile(filePath: string, log: Logger): FileProcessingResult {
   try {
     const content = fs.readFileSync(filePath, 'utf8');
@@ -230,6 +446,7 @@ function processFile(filePath: string, log: Logger): FileProcessingResult {
       filePath,
       definedConcepts: extractDefinedConcepts(filePath, content),
       usedConcepts: extractUsedConcepts(filePath, content),
+      semantics: extractSemantics(filePath, content),
     };
   } catch (error) {
     log(`Error processing file ${filePath}: ${String(error)}`);
@@ -237,6 +454,7 @@ function processFile(filePath: string, log: Logger): FileProcessingResult {
       filePath,
       definedConcepts: [],
       usedConcepts: [],
+      semantics: EMPTY_SEMANTICS,
       error: String(error),
     };
   }
@@ -254,6 +472,8 @@ function processFile(filePath: string, log: Logger): FileProcessingResult {
 export class PreprocessingService {
   private definedConceptIndex: ConceptIndex = {};
   private usedConceptIndex: ConceptIndex = {};
+  /** Per-file semantic facts, keyed by absolute path. */
+  private fileSemantics = new Map<string, FileSemantics>();
   private workspaceRoots: string[] = [];
   /** In-memory overrides for files whose buffer is open in the editor. */
   private openFiles = new Map<string, string>();
@@ -292,6 +512,7 @@ export class PreprocessingService {
     this.isIndexing = true;
     this.definedConceptIndex = {};
     this.usedConceptIndex = {};
+    this.fileSemantics.clear();
 
     try {
       const files = this.collectPlainFiles();
@@ -338,6 +559,21 @@ export class PreprocessingService {
     return this.usedConceptIndex[conceptName] ?? [];
   }
 
+  /**
+   * Usages of a concept EXCLUDING occurrences on its own declaration line(s).
+   * `usedConceptIndex` records every `:concept:` token, including the one on a
+   * concept's `- :concept:` declaration line (rename needs that). For hover /
+   * go-to-definition ("where is this *used*") the concept's own declaration is
+   * not a usage, so filter it out.
+   */
+  findConceptUsageExcludingDefinition(conceptName: string): ConceptDefinition[] {
+    const usages = this.usedConceptIndex[conceptName] ?? [];
+    const defs = this.definedConceptIndex[conceptName] ?? [];
+    if (defs.length === 0) return usages;
+    const declLines = new Set(defs.map((d) => `${d.filePath} ${d.line}`));
+    return usages.filter((u) => !declLines.has(`${u.filePath} ${u.line}`));
+  }
+
   // -------------------------------------------------------------------------
   // Internals
   // -------------------------------------------------------------------------
@@ -364,6 +600,7 @@ export class PreprocessingService {
         filePath,
         definedConcepts: extractDefinedConcepts(filePath, overlay),
         usedConcepts: extractUsedConcepts(filePath, overlay),
+        semantics: extractSemantics(filePath, overlay),
       };
     }
     return processFile(filePath, this.log);
@@ -378,6 +615,7 @@ export class PreprocessingService {
       for (const concept of result.usedConcepts) {
         (this.usedConceptIndex[concept.concept] ??= []).push(concept);
       }
+      this.fileSemantics.set(result.filePath, result.semantics);
     }
   }
 
@@ -392,5 +630,99 @@ export class PreprocessingService {
         }
       }
     }
+    this.fileSemantics.delete(filePath);
+  }
+
+  // -------------------------------------------------------------------------
+  // Semantic model accessors (used by cross-file diagnostics)
+  // -------------------------------------------------------------------------
+
+  /** True if the concept is declared in a definitions section anywhere. */
+  isConceptDefined(conceptName: string): boolean {
+    return this.definedConceptIndex[conceptName] !== undefined;
+  }
+
+  /** True if the file declares any `import:` entries in its frontmatter. */
+  fileHasImports(filePath: string): boolean {
+    return (this.fileSemantics.get(filePath)?.imports.length ?? 0) > 0;
+  }
+
+  /**
+   * Concept names provided by a file's resolved `import:` entries. Each import
+   * is resolved to `<identifier>.plain` in the file's directory or a
+   * template/templates/imports subfolder; the concepts it declares or exports
+   * are then treated as known. (Imports that live inside the workspace are also
+   * covered by the global index; this additionally handles imports on disk but
+   * outside the scanned roots.)
+   */
+  importedConceptNames(filePath: string): Set<string> {
+    const result = new Set<string>();
+    const semantics = this.fileSemantics.get(filePath);
+    if (!semantics) return result;
+
+    const dir = path.dirname(filePath);
+    for (const entry of semantics.imports) {
+      const fileName = entry.endsWith('.plain') ? entry : `${entry}.plain`;
+      for (const folder of IMPORT_SEARCH_FOLDERS) {
+        const candidate = path.join(dir, folder, fileName);
+        try {
+          if (fs.statSync(candidate).isFile()) {
+            const content = fs.readFileSync(candidate, 'utf8');
+            for (const name of definedAndExportedNames(content)) result.add(name);
+            break;
+          }
+        } catch {
+          // Not found at this location; try the next search folder.
+        }
+      }
+    }
+    return result;
+  }
+
+  /** Declaration sites of concepts declared in the given file. */
+  definitionSitesInFile(filePath: string): ConceptDefinition[] {
+    const sites: ConceptDefinition[] = [];
+    for (const occurrences of Object.values(this.definedConceptIndex)) {
+      for (const site of occurrences) {
+        if (site.filePath === filePath) sites.push(site);
+      }
+    }
+    return sites;
+  }
+
+  /** Concept usage sites (occurrences) in the given file. */
+  usageSitesInFile(filePath: string): ConceptDefinition[] {
+    const sites: ConceptDefinition[] = [];
+    for (const occurrences of Object.values(this.usedConceptIndex)) {
+      for (const site of occurrences) {
+        if (site.filePath === filePath) sites.push(site);
+      }
+    }
+    return sites;
+  }
+
+  /** Builds the workspace-wide semantic model from every indexed file. */
+  getSemanticAggregate(): SemanticAggregate {
+    const usedNames = new Set<string>();
+    const exportedNames = new Set<string>();
+    const requiredNames = new Set<string>();
+    const graph = new Map<string, Set<string>>();
+
+    for (const semantics of this.fileSemantics.values()) {
+      for (const name of semantics.used) usedNames.add(name);
+      for (const name of semantics.exported) exportedNames.add(name);
+      for (const name of semantics.required) requiredNames.add(name);
+      for (const [from, to] of semantics.edges) {
+        (graph.get(from) ?? graph.set(from, new Set()).get(from)!).add(to);
+      }
+    }
+
+    return {
+      definedNames: new Set(Object.keys(this.definedConceptIndex)),
+      usedNames,
+      exportedNames,
+      requiredNames,
+      graph,
+    };
   }
 }

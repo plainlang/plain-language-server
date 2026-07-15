@@ -1,0 +1,15 @@
+***definitions***
+
+- :sec_a: is a thing.
+
+***denitions***
+
+Some text using :sec_a:.
+
+***section***
+
+More text using :sec_a:.
+
+***test reqs***
+
+- Verify :sec_a:.

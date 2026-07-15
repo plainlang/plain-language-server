@@ -1,0 +1,18 @@
+---
+description: Definitions with a syntax error
+---
+
+***definitions***
+
+- :diag_alpha:, :diag_beta:
+- this list item has no concept
+- :diag_gamma: has the following attributes
+  - a nested detail line is fine, even without a concept
+    - and a deeper nested line is fine too
+
+> a comment line is fine here
+A prose line is also fine here.
+
+***implementation reqs***
+
+A :diag_alpha: is rendered on the :diag_gamma:.

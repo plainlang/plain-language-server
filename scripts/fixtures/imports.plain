@@ -1,0 +1,8 @@
+---
+import:
+  - imported_module
+---
+
+***functional specs***
+
+- Use :concept_from_import: from the import and the built-in :Implementation:, plus :genuinely_missing: which is a typo.
