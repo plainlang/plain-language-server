@@ -1,0 +1,11 @@
+***definitions***
+
+- :dup_concept: is defined here.
+- :dup_concept: is defined again here.
+- :dup_ok: is defined only once.
+- :clarified: is defined once.
+    - :clarified: is an indented clarification, not a second definition.
+
+***functional specs***
+
+- Use :dup_concept:, :dup_ok: and :clarified:.

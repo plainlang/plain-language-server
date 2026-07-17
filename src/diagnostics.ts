@@ -24,7 +24,7 @@ const SECTION_HEADER_RE = /^\*\*\*[^*]+\*\*\*$/;
  */
 const VALID_DEFINITION_ITEM_RE = /^-\s+:[+\-.0-9A-Z_a-z]+:/;
 
-export const DIAGNOSTIC_SOURCE = 'plain';
+export const DIAGNOSTIC_SOURCE = '***plain';
 export const DEFINITIONS_ITEM_CODE = 'definitions-item-missing-concept';
 export const UNKNOWN_SECTION_CODE = 'unknown-section';
 export const ACCEPTANCE_TESTS_CODE = 'acceptance-tests-placement';

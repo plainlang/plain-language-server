@@ -1,0 +1,11 @@
+***definitions***
+
+- :ub_unused: is defined across several lines.
+  - detail one
+  - detail two
+
+- :ub_used: is a thing.
+
+***functional specs***
+
+- Use :ub_used:.

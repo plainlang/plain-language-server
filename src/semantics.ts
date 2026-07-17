@@ -23,11 +23,12 @@ import {
 import { PreprocessingService } from './indexer';
 import { BUILTIN_CONCEPTS, builtinCapitalizationMatch } from './builtins';
 
-export const DIAGNOSTIC_SOURCE = 'plain';
+export const DIAGNOSTIC_SOURCE = '***plain';
 export const CODE_UNUSED = 'concept-unused';
 export const CODE_UNDEFINED = 'concept-undefined';
 export const CODE_CYCLIC = 'concept-cyclic';
 export const CODE_DID_YOU_MEAN = 'concept-did-you-mean';
+export const CODE_DUPLICATE = 'concept-duplicate-definition';
 
 /**
  * Finds every concept that participates in a reference cycle and returns, for
@@ -91,9 +92,22 @@ export function computeSemanticDiagnostics(
   const diagnostics: Diagnostic[] = [];
   const cycles = detectCycles(agg.graph, agg.definedNames);
 
-  // --- unused & cyclic: anchored at declaration sites in this file ---
+  // --- duplicate / unused / cyclic: anchored at declaration sites in this file ---
   for (const site of indexer.definitionSitesInFile(filePath)) {
     const name = site.concept;
+
+    // A concept must be defined once. Flag every declaration when there is
+    // more than one anywhere in the workspace.
+    if (indexer.findConceptDefinition(name).length > 1) {
+      diagnostics.push({
+        range: tokenRange(site.line, site.character, name),
+        severity: DiagnosticSeverity.Error,
+        source: DIAGNOSTIC_SOURCE,
+        code: CODE_DUPLICATE,
+        message: `Concept :${name}: is defined more than once.`,
+      });
+      continue;
+    }
 
     const cyclePath = cycles.get(name);
     if (cyclePath) {
@@ -124,14 +138,15 @@ export function computeSemanticDiagnostics(
 
     const isUsed = agg.usedNames.has(name) || agg.exportedNames.has(name);
     if (!isUsed) {
-      // Grey out the whole declaration line, like an unused statement.
-      const declLine = site.content ?? '';
-      const range = declLine
-        ? {
-            start: { line: site.line, character: 0 },
-            end: { line: site.line, character: declLine.length },
-          }
-        : tokenRange(site.line, site.character, name);
+      // Grey out the whole definition — the declaration line plus any indented
+      // continuation lines beneath it.
+      const endLine = site.endLine ?? site.line;
+      const endCharacter =
+        site.endCharacter ?? (site.content?.length ?? name.length + 2);
+      const range = {
+        start: { line: site.line, character: 0 },
+        end: { line: endLine, character: endCharacter },
+      };
       diagnostics.push({
         range,
         severity: DiagnosticSeverity.Hint,
@@ -162,15 +177,23 @@ export function computeSemanticDiagnostics(
     const name = site.concept;
     if (known.has(name)) continue;
     const suggestion = knownByLower.get(name.toLowerCase());
-    diagnostics.push({
-      range: tokenRange(site.line, site.character, name),
-      severity: DiagnosticSeverity.Error,
-      source: DIAGNOSTIC_SOURCE,
-      code: CODE_UNDEFINED,
-      message: suggestion
-        ? `Concept :${name}: is used but never defined. Did you mean :${suggestion}:?`
-        : `Concept :${name}: is used but never defined (missing concept definition).`,
-    });
+    const message = suggestion
+      ? `Concept :${name}: is used but never defined. Did you mean :${suggestion}:?`
+      : `Concept :${name}: is used but never defined (missing concept definition).`;
+    // Flag every occurrence within the statement, not just the first. The
+    // index keeps one entry per statement, but `occurrences` lists them all.
+    const occurrences = site.occurrences ?? [
+      { line: site.line, character: site.character },
+    ];
+    for (const occ of occurrences) {
+      diagnostics.push({
+        range: tokenRange(occ.line, occ.character, name),
+        severity: DiagnosticSeverity.Error,
+        source: DIAGNOSTIC_SOURCE,
+        code: CODE_UNDEFINED,
+        message,
+      });
+    }
   }
 
   return diagnostics;

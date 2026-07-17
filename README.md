@@ -43,6 +43,8 @@ every other occurrence is a *usage*.
     `:Implementation:`).
   - *Cyclic concepts* — definitions that reference each other in a cycle
     (`:A:` → `:B:` → `:A:`) are an error on each concept in the cycle.
+  - *Duplicate definition* — a concept defined more than once is an error on
+    each declaration.
   - *Unknown section* — a `***...***` header that isn't one of `definitions`,
     `implementation reqs`, `test reqs`, `functional specs` is an error, with a
     "did you mean" hint for near-misses (e.g. `***denitions***` →

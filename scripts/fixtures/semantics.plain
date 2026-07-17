@@ -8,3 +8,5 @@
 ***functional specs***
 
 - Do something with :sem_used: and also :sem_missing:.
+- Reference :sem_missing2: twice: :sem_missing2: here.
+    - And :sem_missing2: on an indented clarification line.

@@ -31,6 +31,21 @@ export interface ConceptDefinition {
   content?: string;
   /** Lowercased section name, or empty string if no section was active. */
   section?: string;
+  /**
+   * For a *definition*, the last line/character of its block — the declaration
+   * line plus any indented continuation lines beneath it. Used to grey the
+   * whole definition when it is unused.
+   */
+  endLine?: number;
+  endCharacter?: number;
+  /**
+   * For a *usage*, every position at which this concept token appears within
+   * the logical statement (the non-indented line plus its indented children).
+   * The index keeps one entry per concept per statement (so hover / navigation
+   * / rename see a statement once), but the undefined diagnostic flags every
+   * occurrence. Includes the primary (line, character).
+   */
+  occurrences?: { line: number; character: number }[];
 }
 
 interface ConceptIndex {
@@ -174,23 +189,33 @@ function extractUsedConcepts(
   const flushBlock = (): void => {
     if (block.length === 0) return;
     const blockText = block.map((entry) => entry.text).join('\n');
-    const seen = new Set<string>();
+    // One index entry per concept per statement (first occurrence wins), but
+    // every position is recorded on `occurrences` so the undefined diagnostic
+    // can flag each one.
+    const byConcept = new Map<string, ConceptDefinition>();
     for (const { lineIndex, text } of block) {
       CONCEPT_TOKEN_RE.lastIndex = 0;
       let match: RegExpExecArray | null;
       while ((match = CONCEPT_TOKEN_RE.exec(text)) !== null) {
         const conceptName = match[0].slice(1, -1);
-        if (seen.has(conceptName)) continue;
-        seen.add(conceptName);
-        concepts.push({
+        const existing = byConcept.get(conceptName);
+        if (existing) {
+          existing.occurrences!.push({ line: lineIndex, character: match.index });
+          continue;
+        }
+        byConcept.set(conceptName, {
           concept: conceptName,
           filePath,
           line: lineIndex,
           character: match.index,
           content: blockText,
           section: blockSection,
+          occurrences: [{ line: lineIndex, character: match.index }],
         });
       }
+    }
+    for (const concept of byConcept.values()) {
+      concepts.push(concept);
     }
     block = [];
   };
@@ -252,10 +277,30 @@ function extractDefinedConcepts(
       continue;
     }
 
+    // Nested sub-items (indented by more than one space) are free-form detail
+    // lines that further clarify the preceding declaration — not new concept
+    // declarations. Skip them so a concept isn't recorded as defined twice.
+    const firstNonWs = line.search(/\S/);
+    if (firstNonWs > 1) {
+      continue;
+    }
+
     const definitionMatch = trimmedLine.match(DEFINITION_LINE_RE);
     if (!definitionMatch) {
       continue;
     }
+
+    // The definition block spans the declaration line plus every indented,
+    // non-blank continuation line beneath it (e.g. an attribute list).
+    let endLine = lineIndex;
+    for (let j = lineIndex + 1; j < lines.length; j++) {
+      if (/^\s+\S/.test(lines[j])) {
+        endLine = j;
+      } else {
+        break;
+      }
+    }
+    const endCharacter = lines[endLine].length;
 
     const candidates = definitionMatch[0].match(/:([^:]+):/g) ?? [];
     for (const candidate of candidates) {
@@ -273,6 +318,8 @@ function extractDefinedConcepts(
         character,
         content: line,
         section: currentSection,
+        endLine,
+        endCharacter,
       });
     }
   }

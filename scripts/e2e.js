@@ -43,6 +43,14 @@ const ACCEPTANCE_SAMPLE = path.join(ROOT, 'acceptance.plain');
 const ACCEPTANCE_SAMPLE_URI = pathToFileURL(ACCEPTANCE_SAMPLE).href;
 const ACCEPTANCE_SAMPLE_TEXT = fs.readFileSync(ACCEPTANCE_SAMPLE, 'utf8');
 
+const UNUSED_BLOCK_SAMPLE = path.join(ROOT, 'unused-block.plain');
+const UNUSED_BLOCK_SAMPLE_URI = pathToFileURL(UNUSED_BLOCK_SAMPLE).href;
+const UNUSED_BLOCK_SAMPLE_TEXT = fs.readFileSync(UNUSED_BLOCK_SAMPLE, 'utf8');
+
+const DUPLICATE_SAMPLE = path.join(ROOT, 'duplicate.plain');
+const DUPLICATE_SAMPLE_URI = pathToFileURL(DUPLICATE_SAMPLE).href;
+const DUPLICATE_SAMPLE_TEXT = fs.readFileSync(DUPLICATE_SAMPLE, 'utf8');
+
 const server = spawn(process.execPath, [
   path.join(__dirname, '..', 'out', 'cli.js'),
   '--stdio',
@@ -234,8 +242,8 @@ function assert(cond, msg) {
     `syntax diagnostic lands on the bad list item, line 7 (got ${badSyntax[0]?.range.start.line})`,
   );
   assert(
-    badSyntax[0]?.source === 'plain',
-    'syntax diagnostic carries the plain source',
+    badSyntax[0]?.source === '***plain',
+    'syntax diagnostic carries the ***plain source',
   );
 
   // 8. Folded usages: a concept used only on an indented sub-line is still
@@ -303,9 +311,15 @@ function assert(cond, msg) {
   );
 
   const undef = byCode('concept-undefined');
+  const undefLines = undef
+    .map((d) => d.range.start.line)
+    .sort((a, b) => a - b);
+  // sem_missing once on line 9, and sem_missing2 flagged at EVERY occurrence:
+  // twice on its statement line (10) and once on the indented child (11).
   assert(
-    undef.length === 1 && undef[0].range.start.line === 9,
-    `undefined concept flagged on line 9 (got ${JSON.stringify(undef.map((d) => d.range.start.line))})`,
+    undef.length === 4 &&
+      JSON.stringify(undefLines) === JSON.stringify([9, 10, 10, 11]),
+    `every undefined occurrence flagged, incl. repeats within one statement (got ${JSON.stringify(undefLines)})`,
   );
   assert(undef[0]?.severity === 1, 'undefined concept is an error');
 
@@ -486,6 +500,64 @@ function assert(cond, msg) {
   assert(
     /functional specs/.test(wrongParent?.message ?? ''),
     `acceptance tests under wrong section points to functional specs (got ${JSON.stringify(wrongParent?.message)})`,
+  );
+
+  // 15. Unused greying spans a multi-line definition (declaration + indented
+  //     continuation lines), not just the first line. `:ub_unused:` is defined
+  //     on lines 2-4; the hint must cover the whole block.
+  send(
+    'textDocument/didOpen',
+    {
+      textDocument: {
+        uri: UNUSED_BLOCK_SAMPLE_URI,
+        languageId: 'plain',
+        version: 1,
+        text: UNUSED_BLOCK_SAMPLE_TEXT,
+      },
+    },
+    true,
+  );
+  await new Promise((r) => setTimeout(r, 800));
+
+  const ubUnused = (diagnosticsByUri.get(UNUSED_BLOCK_SAMPLE_URI) ?? []).filter(
+    (d) => d.code === 'concept-unused',
+  );
+  assert(
+    ubUnused.length === 1 && ubUnused[0].range.start.line === 2,
+    `one unused concept starting at line 2 (got ${JSON.stringify(ubUnused.map((d) => d.range.start.line))})`,
+  );
+  assert(
+    ubUnused[0].range.end.line === 4,
+    `unused hint spans the whole definition block through line 4 (got end line ${ubUnused[0]?.range.end.line})`,
+  );
+
+  // 16. A concept defined more than once is an error on each declaration.
+  //     `:dup_concept:` is declared on lines 2 and 3; `:dup_ok:` (line 4) is not.
+  send(
+    'textDocument/didOpen',
+    {
+      textDocument: {
+        uri: DUPLICATE_SAMPLE_URI,
+        languageId: 'plain',
+        version: 1,
+        text: DUPLICATE_SAMPLE_TEXT,
+      },
+    },
+    true,
+  );
+  await new Promise((r) => setTimeout(r, 800));
+
+  const dupDiags = (diagnosticsByUri.get(DUPLICATE_SAMPLE_URI) ?? []).filter(
+    (d) => d.code === 'concept-duplicate-definition',
+  );
+  const dupLines = dupDiags.map((d) => d.range.start.line).sort((a, b) => a - b);
+  assert(
+    dupDiags.length === 2 && dupLines[0] === 2 && dupLines[1] === 3,
+    `both duplicate declarations flagged on lines 2 & 3, dup_ok/clarified not flagged (got ${JSON.stringify(dupLines)})`,
+  );
+  assert(
+    /defined more than once/.test(dupDiags[0]?.message ?? ''),
+    `duplicate message (got ${JSON.stringify(dupDiags[0]?.message)})`,
   );
 
   console.log('\nAll assertions passed.');
