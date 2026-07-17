@@ -1,6 +1,6 @@
 {
   "name": "plain-language-server",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "Language Server Protocol implementation for the ***plain spec-driven language",
   "license": "MIT",
   "repository": {
